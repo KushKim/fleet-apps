@@ -4,6 +4,6 @@
  * service_role / secret key는 절대 입력하지 마세요.
  */
 window.APP_CONFIG = {
-  SUPABASE_URL: "https://YOUR-PROJECT.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY"
+  SUPABASE_URL: "https://cwcjrbvanrvwqyaxyxwm.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_6lPz6Wslyn_UtwKpFw6tzg_byx6fiD5"
 };
