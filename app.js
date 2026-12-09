@@ -159,21 +159,47 @@
 
   async function loadData() {
     if (!state.supabase || !state.user) return;
-    const [projectsResult, vehiclesResult, assignmentsResult, employeesResult, staffAssignmentsResult] = await Promise.all([
+
+    // Core project/vehicle data is required to render the application.
+    const [projectsResult, vehiclesResult, assignmentsResult] = await Promise.all([
       state.supabase.from('projects').select('*').order('start_date', { ascending: true }),
       state.supabase.from('vehicles').select('*').order('vehicle_name', { ascending: true }),
-      state.supabase.from('project_vehicles').select('project_id, vehicle_id'),
+      state.supabase.from('project_vehicles').select('project_id, vehicle_id')
+    ]);
+
+    const coreError = projectsResult.error || vehiclesResult.error || assignmentsResult.error;
+    if (coreError) {
+      throw new Error(`프로젝트/차량 데이터 조회 실패: ${coreError.message || coreError.code || '알 수 없는 오류'}`);
+    }
+
+    state.projects = projectsResult.data || [];
+    state.vehicles = vehiclesResult.data || [];
+    state.assignments = assignmentsResult.data || [];
+
+    // Employee tables were introduced in the employee-directory update.
+    // If the migration has not been run yet, keep login and the existing app usable.
+    const [employeesResult, staffAssignmentsResult] = await Promise.all([
       state.supabase.from('employees').select('*').order('employee_name', { ascending: true }),
       state.supabase.from('project_staff').select('project_id, employee_id')
     ]);
 
-    const error = projectsResult.error || vehiclesResult.error || assignmentsResult.error || employeesResult.error || staffAssignmentsResult.error;
-    if (error) throw error;
-    state.projects = projectsResult.data || [];
-    state.vehicles = vehiclesResult.data || [];
-    state.assignments = assignmentsResult.data || [];
-    state.employees = employeesResult.data || [];
-    state.staffAssignments = staffAssignmentsResult.data || [];
+    const employeeError = employeesResult.error || staffAssignmentsResult.error;
+    if (employeeError) {
+      state.employees = [];
+      state.staffAssignments = [];
+      const missingEmployeeTables = ['42P01', 'PGRST205'].includes(employeeError.code) ||
+        /employees|project_staff|schema cache|does not exist/i.test(employeeError.message || '');
+      if (missingEmployeeTables) {
+        notify('직원 명단 DB가 아직 준비되지 않았습니다. Supabase SQL Editor에서 migration_employee_directory.sql을 실행하세요.', 'error');
+      } else {
+        console.error('Employee data could not be loaded:', employeeError);
+        notify(`직원 데이터 조회 실패: ${employeeError.message || '권한 및 DB 설정을 확인하세요.'}`, 'error');
+      }
+    } else {
+      state.employees = employeesResult.data || [];
+      state.staffAssignments = staffAssignmentsResult.data || [];
+    }
+
     renderAll();
   }
 
@@ -193,29 +219,41 @@
   }
 
   async function enterApp(user) {
+    state.user = user;
+
+    // Authentication and profile validation are separate from loading app data.
+    // A missing employee table or a temporary data error must not sign the user out.
     try {
-      state.user = user;
       state.profile = await fetchProfile(user);
-      $('#login-view').hidden = true;
-      $('#app-view').hidden = false;
-      const displayName = state.profile.display_name || user.email || '사용자';
-      $('#sidebar-user-name').textContent = displayName;
-      $('#sidebar-user-role').textContent = isAdmin() ? '관리자' : '뷰어';
-      $('#user-avatar').textContent = displayName.trim().charAt(0).toUpperCase() || 'U';
-      $('#role-chip').textContent = isAdmin() ? '관리자' : '뷰어';
-      $('#role-chip').classList.toggle('admin', isAdmin());
-      $$('[data-admin-only]').forEach(element => { element.hidden = !isAdmin(); });
-      await loadData();
-      showLoginError('');
     } catch (error) {
-      console.error(error);
-      await state.supabase.auth.signOut();
+      console.error('Profile loading failed:', error);
       state.user = null;
       state.profile = null;
+      try { await state.supabase.auth.signOut(); } catch (signOutError) { console.warn(signOutError); }
       $('#app-view').hidden = true;
       $('#login-view').hidden = false;
-      showLoginError(error.message || '로그인 정보를 확인할 수 없습니다.');
+      showLoginError(error.message || '계정 프로필을 확인할 수 없습니다. Supabase profiles 테이블을 확인하세요.');
+      return false;
     }
+
+    $('#login-view').hidden = true;
+    $('#app-view').hidden = false;
+    const displayName = state.profile.display_name || user.email || '사용자';
+    $('#sidebar-user-name').textContent = displayName;
+    $('#sidebar-user-role').textContent = isAdmin() ? '관리자' : '뷰어';
+    $('#user-avatar').textContent = displayName.trim().charAt(0).toUpperCase() || 'U';
+    $('#role-chip').textContent = isAdmin() ? '관리자' : '뷰어';
+    $('#role-chip').classList.toggle('admin', isAdmin());
+    $$('[data-admin-only]').forEach(element => { element.hidden = !isAdmin(); });
+    showLoginError('');
+
+    try {
+      await loadData();
+    } catch (error) {
+      console.error('Application data loading failed:', error);
+      notify(`로그인은 성공했지만 데이터를 불러오지 못했습니다: ${error.message || 'Supabase 테이블 및 RLS 설정을 확인하세요.'}`, 'error');
+    }
+    return true;
   }
 
   function leaveApp() {
@@ -605,8 +643,7 @@
   }
 
   function openEmployeesModal() {
-    if (!isAdmin()) {
-    return notify('관리자 권한이 필요합니다.', 'error');
+    if (!isAdmin()) return notify('직원 명단 관리는 관리자만 사용할 수 있습니다.', 'error');
     const employees = [...state.employees].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.employee_name.localeCompare(b.employee_name, 'ko'));
     const rows = employees.map(employee => `<div class="vehicle-manage-row employee-manage-row">
       <div class="employee-symbol">♙</div><div class="vehicle-manage-info"><strong>${escapeHtml(employee.employee_name)}</strong><small>${escapeHtml(employee.department || '소속 미입력')} · ${employee.is_active ? '재직/사용 가능' : '비활성'}</small></div>
@@ -680,9 +717,7 @@
   }
 
   function openVehiclesModal() {
-    if (!isAdmin()) {
-    return notify('관리자 권한이 필요합니다.', 'error');
-  }
+    if (!isAdmin()) return notify('차량 관리는 관리자만 사용할 수 있습니다.', 'error');
     const vehicles = [...state.vehicles].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.vehicle_name.localeCompare(b.vehicle_name, 'ko'));
     const rows = vehicles.map(vehicle => `<div class="vehicle-manage-row">
       <div class="vehicle-symbol">▱</div><div class="vehicle-manage-info"><strong>${escapeHtml(vehicle.vehicle_name)} · ${escapeHtml(vehicle.plate_number)}</strong><small>${escapeHtml(vehicle.vehicle_type || '차종 미입력')}${vehicle.capacity ? ` · ${vehicle.capacity}인승` : ''} · ${vehicle.is_active ? '사용 가능' : '비활성'}</small></div>
@@ -772,13 +807,27 @@
       setBusy(button, true, '로그인 중...');
       const email = $('#login-email').value.trim();
       const password = $('#login-password').value;
-      const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        showLoginError('로그인에 실패했습니다. 이메일과 비밀번호를 확인해 주세요.');
-      } else {
+
+      try {
+        const { data, error } = await state.supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        if (!data?.user) throw new Error('인증 사용자 정보를 받지 못했습니다. 다시 시도해 주세요.');
         await enterApp(data.user);
+      } catch (error) {
+        console.error('Sign-in failed:', error);
+        const message = error.message || '';
+        if (/invalid login credentials/i.test(message)) {
+          showLoginError('이메일 또는 비밀번호가 올바르지 않습니다.');
+        } else if (/email not confirmed/i.test(message)) {
+          showLoginError('이메일 인증이 완료되지 않았습니다. Supabase Authentication에서 계정 인증 상태를 확인하세요.');
+        } else if (/failed to fetch|networkerror|fetch failed/i.test(message)) {
+          showLoginError('Supabase에 연결할 수 없습니다. config.js의 URL과 Publishable Key, 인터넷 연결을 확인하세요.');
+        } else {
+          showLoginError(`로그인 오류: ${message || '알 수 없는 오류'}`);
+        }
+      } finally {
+        setBusy(button, false);
       }
-      setBusy(button, false);
     });
 
     const logout = async () => {
@@ -873,28 +922,38 @@
   }
 
   async function init() {
-    if (!window.supabase?.createClient) {
-      showLoginError('Supabase 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.');
-      return;
+    try {
+      if (!window.supabase?.createClient) {
+        showLoginError('Supabase 라이브러리를 불러오지 못했습니다. 인터넷 연결 또는 CDN 차단 여부를 확인하세요.');
+        return;
+      }
+      if (!CONFIG.SUPABASE_URL || CONFIG.SUPABASE_URL.includes('YOUR-PROJECT') ||
+          !CONFIG.SUPABASE_ANON_KEY || CONFIG.SUPABASE_ANON_KEY.includes('YOUR_SUPABASE')) {
+        showLoginError('config.js에 실제 Supabase Project URL과 Publishable Key를 입력하세요.');
+        return;
+      }
+
+      state.supabase = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+      });
+      wireEvents();
+
+      const { data, error } = await state.supabase.auth.getSession();
+      if (error) {
+        console.error('Session restore failed:', error);
+        showLoginError(`로그인 상태 확인 실패: ${error.message || '페이지를 새로고침해 주세요.'}`);
+        return;
+      }
+
+      state.supabase.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) leaveApp();
+      });
+
+      if (data.session?.user) await enterApp(data.session.user);
+    } catch (error) {
+      console.error('Fleet Ops initialization failed:', error);
+      showLoginError(`앱 초기화 오류: ${error.message || '페이지를 새로고침해 주세요.'}`);
     }
-    if (!CONFIG.SUPABASE_URL || CONFIG.SUPABASE_URL.includes('YOUR-PROJECT') ||
-        !CONFIG.SUPABASE_ANON_KEY || CONFIG.SUPABASE_ANON_KEY.includes('YOUR_SUPABASE')) {
-      showLoginError('config.js에 Supabase URL과 Publishable Key를 먼저 입력하세요.');
-      return;
-    }
-    state.supabase = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
-      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
-    });
-    wireEvents();
-    const { data, error } = await state.supabase.auth.getSession();
-    if (error) {
-      showLoginError('로그인 상태를 확인하지 못했습니다. 페이지를 새로고침해 주세요.');
-      return;
-    }
-    if (data.session?.user) await enterApp(data.session.user);
-    state.supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) leaveApp();
-    });
   }
 
   document.addEventListener('DOMContentLoaded', init);
