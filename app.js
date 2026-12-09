@@ -605,6 +605,8 @@
   }
 
   function openEmployeesModal() {
+    if (!isAdmin()) {
+    return notify('관리자 권한이 필요합니다.', 'error');
     const employees = [...state.employees].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.employee_name.localeCompare(b.employee_name, 'ko'));
     const rows = employees.map(employee => `<div class="vehicle-manage-row employee-manage-row">
       <div class="employee-symbol">♙</div><div class="vehicle-manage-info"><strong>${escapeHtml(employee.employee_name)}</strong><small>${escapeHtml(employee.department || '소속 미입력')} · ${employee.is_active ? '재직/사용 가능' : '비활성'}</small></div>
@@ -678,6 +680,9 @@
   }
 
   function openVehiclesModal() {
+    if (!isAdmin()) {
+    return notify('관리자 권한이 필요합니다.', 'error');
+  }
     const vehicles = [...state.vehicles].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.vehicle_name.localeCompare(b.vehicle_name, 'ko'));
     const rows = vehicles.map(vehicle => `<div class="vehicle-manage-row">
       <div class="vehicle-symbol">▱</div><div class="vehicle-manage-info"><strong>${escapeHtml(vehicle.vehicle_name)} · ${escapeHtml(vehicle.plate_number)}</strong><small>${escapeHtml(vehicle.vehicle_type || '차종 미입력')}${vehicle.capacity ? ` · ${vehicle.capacity}인승` : ''} · ${vehicle.is_active ? '사용 가능' : '비활성'}</small></div>
