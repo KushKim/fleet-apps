@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101827">
+  <meta name="description" content="회사 프로젝트, 실행 인원 및 법인차량 배정 관리">
+  <title>Fleet Ops | 프로젝트·차량 관리</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23101827'/%3E%3Cpath d='M18 60h64M27 60l8-20h30l9 20M31 60v9m38-9v9' stroke='%236ee7b7' stroke-width='7' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./config.js"></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <main id="login-view" class="login-screen">
+    <section class="login-card">
+      <div class="brand-mark">FO</div>
+      <p class="eyebrow">FLEET OPERATIONS</p>
+      <h1>프로젝트와 차량을<br>한눈에 관리하세요.</h1>
+      <p class="login-description">회사 프로젝트 일정, 실행 인원, 법인차량 배정을 관리하는 내부 업무 도구입니다.</p>
+      <form id="login-form" class="login-form">
+        <label for="login-email">이메일</label>
+        <input id="login-email" type="email" autocomplete="username" placeholder="name@company.com" required>
+        <label for="login-password">비밀번호</label>
+        <input id="login-password" type="password" autocomplete="current-password" placeholder="비밀번호 입력" required>
+        <button class="button button-primary button-full" type="submit">로그인 <span aria-hidden="true">→</span></button>
+        <p id="login-error" class="form-error" role="alert"></p>
+      </form>
+      <p class="login-footnote">계정 발급 및 권한 변경은 시스템 관리자에게 문의하세요.</p>
+    </section>
+    <div class="login-aside"><span>PLANNING</span><span>PEOPLE</span><span>VEHICLES</span></div>
+  </main>
+
+  <div id="app-view" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="sidebar-brand" href="#top" aria-label="Fleet Ops 홈"><span class="brand-mark brand-mark-small">FO</span><span><strong>Fleet Ops</strong><small>COMPANY OPERATIONS</small></span></a>
+      <nav class="side-nav" aria-label="주 메뉴">
+        <button class="nav-item is-active" data-view="calendar"><span class="nav-icon">▦</span> 일정 캘린더</button>
+        <button class="nav-item" data-view="list"><span class="nav-icon">☷</span> 프로젝트 목록</button>
+        <button class="nav-item" data-action="vehicles"><span class="nav-icon">▱</span> 차량 관리</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-note"><span class="status-dot"></span><span>Supabase 연결</span><small>ONLINE</small></div>
+        <div class="sidebar-user"><div class="avatar" id="user-avatar">U</div><div class="user-meta"><strong id="sidebar-user-name">사용자</strong><span id="sidebar-user-role">뷰어</span></div><button id="logout-button" class="icon-button logout-button" title="로그아웃" aria-label="로그아웃">↗</button></div>
+      </div>
+    </aside>
+
+    <section class="main-panel" id="top">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark brand-mark-small">FO</span><strong>Fleet Ops</strong></div>
+        <div class="breadcrumb"><span>WORKSPACE</span><span class="breadcrumb-divider">/</span><strong id="page-heading">일정 캘린더</strong></div>
+        <div class="topbar-actions">
+          <span id="role-chip" class="role-chip">뷰어</span>
+          <button id="top-vehicles-button" class="icon-button" type="button" title="차량 관리" aria-label="차량 관리">▱</button>
+          <button id="refresh-button" class="button button-quiet button-refresh" type="button"><span aria-hidden="true">↻</span><span>새로고침</span></button>
+          <button id="mobile-logout-button" class="icon-button mobile-logout" type="button" title="로그아웃" aria-label="로그아웃">↗</button>
+          <button id="new-project-button" class="button button-primary" type="button" data-admin-only hidden>＋ 프로젝트 등록</button>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <section class="welcome-row">
+          <div><p class="eyebrow">OPERATIONS OVERVIEW</p><h1>프로젝트 운영 현황</h1><p class="muted-copy">현장 일정과 실행 인원, 법인차량 배정을 확인하세요.</p></div>
+          <div class="today-label"><span class="today-label-icon">◷</span><span id="today-label"></span></div>
+        </section>
+
+        <section class="stat-grid" aria-label="운영 요약">
+          <article class="stat-card"><div class="stat-top"><span>이번 달 프로젝트</span><span class="stat-icon stat-icon-blue">▦</span></div><strong id="stat-projects">—</strong><small>이번 달 일정 기준</small></article>
+          <article class="stat-card"><div class="stat-top"><span>배정된 차량</span><span class="stat-icon stat-icon-green">▱</span></div><strong id="stat-vehicles">—</strong><small>이번 달 프로젝트 차량 배정</small></article>
+          <article class="stat-card"><div class="stat-top"><span>실행 인원</span><span class="stat-icon stat-icon-orange">♙</span></div><strong id="stat-people">—</strong><small>이번 달 프로젝트 인원 합계</small></article>
+          <article class="stat-card"><div class="stat-top"><span>등록 차량</span><span class="stat-icon stat-icon-purple">⌁</span></div><strong id="stat-fleet">—</strong><small>사용 가능한 법인차량</small></article>
+        </section>
+
+        <section id="calendar-view" class="workspace-card">
+          <div class="workspace-toolbar">
+            <div class="month-controls"><button id="prev-month" class="icon-button" aria-label="이전 달">‹</button><h2 id="calendar-month">2026년 12월</h2><button id="next-month" class="icon-button" aria-label="다음 달">›</button><button id="today-button" class="button button-quiet button-today">오늘</button></div>
+            <div class="toolbar-right"><label class="search-box"><span aria-hidden="true">⌕</span><input id="calendar-search" type="search" placeholder="프로젝트 검색" aria-label="프로젝트 검색"></label><div class="view-toggle" role="group" aria-label="보기 방식"><button class="is-selected" data-view="calendar">캘린더</button><button data-view="list">목록</button></div></div>
+          </div>
+          <div class="calendar-layout">
+            <div class="calendar-main">
+              <div class="calendar-weekdays"><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="weekend">토</span><span class="weekend">일</span></div>
+              <div id="calendar-grid" class="calendar-grid" aria-label="월간 프로젝트 캘린더"></div>
+              <div class="calendar-legend"><span><i class="legend-dot legend-project"></i> 프로젝트</span><span><i class="legend-dot legend-vehicle"></i> 차량 배정</span><span class="legend-note">프로젝트를 선택하면 상세 정보를 확인할 수 있습니다.</span></div>
+            </div>
+            <aside class="day-panel">
+              <div class="day-panel-heading"><div><p class="eyebrow">DAILY SCHEDULE</p><h3 id="selected-date-title">선택한 날짜</h3></div><span id="selected-count" class="count-pill">0건</span></div>
+              <div id="selected-day-projects" class="day-project-list"><div class="empty-state compact-empty"><span class="empty-icon">▦</span><strong>등록된 일정이 없습니다.</strong><span>날짜를 선택하면 일정이 표시됩니다.</span></div></div>
+              <button id="new-project-on-day" class="button button-outline button-full" type="button" data-admin-only hidden>＋ 이 날짜에 프로젝트 등록</button>
+            </aside>
+          </div>
+        </section>
+
+        <section id="list-view" class="workspace-card list-workspace" hidden>
+          <div class="list-toolbar"><div><p class="eyebrow">PROJECT DIRECTORY</p><h2>프로젝트 목록</h2></div><div class="list-filters"><label class="search-box"><span aria-hidden="true">⌕</span><input id="list-search" type="search" placeholder="프로젝트·발주처·현장 검색" aria-label="프로젝트 목록 검색"></label><select id="list-period" aria-label="프로젝트 기간"><option value="all">전체 프로젝트</option><option value="upcoming">예정 프로젝트</option><option value="ongoing">진행 중</option><option value="past">종료 프로젝트</option></select></div></div>
+          <div class="table-wrap"><table class="project-table"><thead><tr><th>프로젝트</th><th>현장 일정</th><th>발주처 / 현장 위치</th><th>실행 인원</th><th>차량 배정</th><th></th></tr></thead><tbody id="project-table-body"></tbody></table></div>
+          <div id="list-empty" class="empty-state" hidden><span class="empty-icon">☷</span><strong>표시할 프로젝트가 없습니다.</strong><span>검색 조건을 변경하거나 프로젝트를 등록하세요.</span></div>
+        </section>
+
+        <footer class="app-footer"><span>FLEET OPS <span class="footer-dot">•</span> INTERNAL TOOL</span><span>프로젝트와 차량 일정은 공유 데이터베이스에 저장됩니다.</span></footer>
+      </div>
+    </section>
+  </div>
+
+  <div id="modal-root" class="modal-root" hidden>
+    <div class="modal-backdrop" data-close-modal></div>
+    <section id="modal-panel" class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div id="modal-content"></div></section>
+  </div>
+  <noscript>이 웹앱을 사용하려면 JavaScript를 활성화해야 합니다.</noscript>
+</body>
+</html>
