@@ -176,11 +176,18 @@
     state.vehicles = vehiclesResult.data || [];
     state.assignments = assignmentsResult.data || [];
 
-    // Employee tables were introduced in the employee-directory update.
-    // If the migration has not been run yet, keep login and the existing app usable.
-    const [employeesResult, staffAssignmentsResult] = await Promise.all([
-      state.supabase.from('employees').select('*').order('employee_name', { ascending: true }),
-      state.supabase.from('project_staff').select('project_id, employee_id')
+    // Viewers can only read employee records that are used by project assignments.
+    // Private employee notes are fetched separately and only for administrators.
+    const privateNotesRequest = isAdmin()
+      ? state.supabase.from('employee_private_notes').select('employee_id, notes')
+      : Promise.resolve({ data: [], error: null });
+    const [employeesResult, staffAssignmentsResult, privateNotesResult] = await Promise.all([
+      state.supabase
+        .from('employees')
+        .select('id, employee_name, department, is_active, created_at, updated_at')
+        .order('employee_name', { ascending: true }),
+      state.supabase.from('project_staff').select('project_id, employee_id'),
+      privateNotesRequest
     ]);
 
     const employeeError = employeesResult.error || staffAssignmentsResult.error;
@@ -190,51 +197,87 @@
       const missingEmployeeTables = ['42P01', 'PGRST205'].includes(employeeError.code) ||
         /employees|project_staff|schema cache|does not exist/i.test(employeeError.message || '');
       if (missingEmployeeTables) {
-        notify('직원 명단 DB가 아직 준비되지 않았습니다. Supabase SQL Editor에서 migration_employee_directory.sql을 실행하세요.', 'error');
+        notify('직원 명단 DB가 아직 준비되지 않았습니다. Supabase SQL Editor에서 migration_stability_v2.sql을 실행하세요.', 'error');
       } else {
         console.error('Employee data could not be loaded:', employeeError);
         notify(`직원 데이터 조회 실패: ${employeeError.message || '권한 및 DB 설정을 확인하세요.'}`, 'error');
       }
     } else {
-      state.employees = employeesResult.data || [];
+      const privateNotes = new Map((privateNotesResult.data || []).map(row => [row.employee_id, row.notes || '']));
+      state.employees = (employeesResult.data || []).map(employee => ({
+        ...employee,
+        notes: isAdmin() ? (privateNotes.get(employee.id) || '') : ''
+      }));
       state.staffAssignments = staffAssignmentsResult.data || [];
+      if (isAdmin() && privateNotesResult.error) {
+        console.error('Private employee notes could not be loaded:', privateNotesResult.error);
+        notify(`직원 내부 메모를 불러오지 못했습니다: ${privateNotesResult.error.message}`, 'error');
+      }
     }
 
     renderAll();
   }
 
   async function fetchProfile(user) {
-    const { data, error } = await state.supabase
-      .from('profiles')
-      .select('id, display_name, role')
-      .eq('id', user.id)
-      .single();
-    if (error || !data) {
-      throw new Error('계정 프로필을 찾을 수 없습니다. 관리자에게 계정 등록 상태를 확인해 주세요.');
+    const fallbackName = String(
+      user.user_metadata?.display_name ||
+      user.email?.split('@')[0] ||
+      '사용자'
+    );
+
+    // An Auth session is valid independently of the app's profile row.
+    // If the profile is missing or temporarily unreadable, fail closed as viewer
+    // rather than logging the person out or accidentally granting admin access.
+    try {
+      const { data, error } = await state.supabase
+        .from('profiles')
+        .select('id, display_name, role')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      if (error) {
+        console.error('Profile query failed:', error);
+        return {
+          id: user.id,
+          display_name: fallbackName,
+          role: 'viewer',
+          _warning: '계정 권한 정보를 확인하지 못해 읽기 전용 뷰어로 접속했습니다. profiles 테이블과 RLS 설정을 확인하세요.'
+        };
+      }
+
+      if (!data) {
+        return {
+          id: user.id,
+          display_name: fallbackName,
+          role: 'viewer',
+          _warning: '계정 프로필이 없어 읽기 전용 뷰어로 접속했습니다. Supabase SQL Editor에서 migration_stability_v2.sql을 실행하세요.'
+        };
+      }
+
+      if (!['admin', 'viewer'].includes(data.role)) {
+        return {
+          id: user.id,
+          display_name: data.display_name || fallbackName,
+          role: 'viewer',
+          _warning: '계정 권한 값이 올바르지 않아 읽기 전용 뷰어로 접속했습니다. profiles.role을 확인하세요.'
+        };
+      }
+
+      return data;
+    } catch (error) {
+      console.error('Unexpected profile loading error:', error);
+      return {
+        id: user.id,
+        display_name: fallbackName,
+        role: 'viewer',
+        _warning: '계정 권한 정보를 불러오지 못해 읽기 전용 뷰어로 접속했습니다.'
+      };
     }
-    if (!['admin', 'viewer'].includes(data.role)) {
-      throw new Error('계정 권한이 올바르게 설정되지 않았습니다. 관리자에게 문의해 주세요.');
-    }
-    return data;
   }
 
   async function enterApp(user) {
     state.user = user;
-
-    // Authentication and profile validation are separate from loading app data.
-    // A missing employee table or a temporary data error must not sign the user out.
-    try {
-      state.profile = await fetchProfile(user);
-    } catch (error) {
-      console.error('Profile loading failed:', error);
-      state.user = null;
-      state.profile = null;
-      try { await state.supabase.auth.signOut(); } catch (signOutError) { console.warn(signOutError); }
-      $('#app-view').hidden = true;
-      $('#login-view').hidden = false;
-      showLoginError(error.message || '계정 프로필을 확인할 수 없습니다. Supabase profiles 테이블을 확인하세요.');
-      return false;
-    }
+    state.profile = await fetchProfile(user);
 
     $('#login-view').hidden = true;
     $('#app-view').hidden = false;
@@ -246,6 +289,7 @@
     $('#role-chip').classList.toggle('admin', isAdmin());
     $$('[data-admin-only]').forEach(element => { element.hidden = !isAdmin(); });
     showLoginError('');
+    if (state.profile._warning) notify(state.profile._warning, 'error');
 
     try {
       await loadData();
@@ -583,54 +627,52 @@
     if (!payload.name) return notify('프로젝트명을 입력하세요.', 'error');
     if (!payload.start_date || !payload.end_date || payload.end_date < payload.start_date) return notify('종료일은 시작일과 같거나 이후여야 합니다.', 'error');
 
-    const staffConflicts = getEmployeeConflicts(projectId, payload.start_date, payload.end_date, selectedEmployees);
-    if (staffConflicts.length) {
-      const description = staffConflicts.map(item => `${item.employee.employee_name} → ${item.project.name} (${formatPeriod(item.project.start_date, item.project.end_date)})`).join('\n');
-      if (!window.confirm(`선택한 직원 중 같은 기간에 다른 프로젝트에 편성된 직원이 있습니다.\n\n${description}\n\n중복 편성을 알고도 계속 저장할까요?`)) return;
-    }
-
-    const vehicleConflicts = getVehicleConflicts(projectId, payload.start_date, payload.end_date, selectedVehicles);
-    if (vehicleConflicts.length) {
-      const description = vehicleConflicts.map(item => `${item.vehicle.vehicle_name}(${item.vehicle.plate_number}) → ${item.project.name}`).join('\n');
-      if (!window.confirm(`선택한 차량에 기존 일정이 있습니다.\n\n${description}\n\n중복 배정을 알고도 계속 저장할까요?`)) return;
-    }
-
     setBusy(button, true);
     try {
-      let savedProject;
-      if (projectId) {
-        const { data: updated, error } = await state.supabase.from('projects').update(payload).eq('id', projectId).select('*').single();
+      let confirmedConflicts = [];
+      let saved = false;
+
+      // The RPC checks the latest database state and saves the project,
+      // vehicle links, and employee links in one PostgreSQL transaction.
+      // If the conflict set changes while the manager is confirming it,
+      // the RPC returns the updated set and requires confirmation again.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const { data: result, error } = await state.supabase.rpc('save_project_bundle', {
+          p_project_id: projectId || null,
+          p_project: payload,
+          p_vehicle_ids: selectedVehicles,
+          p_employee_ids: selectedEmployees,
+          p_confirmed_conflicts: confirmedConflicts
+        });
         if (error) throw error;
-        savedProject = updated;
-      } else {
-        const { data: inserted, error } = await state.supabase.from('projects').insert(payload).select('*').single();
-        if (error) throw error;
-        savedProject = inserted;
+
+        if (result?.saved) {
+          saved = true;
+          break;
+        }
+
+        if (!result?.confirmation_required || !Array.isArray(result.conflicts)) {
+          throw new Error('프로젝트 저장 결과를 확인할 수 없습니다. DB 마이그레이션 적용 여부를 확인하세요.');
+        }
+
+        const descriptions = result.conflicts.map(conflict => {
+          const kind = conflict.kind === 'employee' ? '직원' : '차량';
+          const period = formatPeriod(conflict.start_date, conflict.end_date);
+          return `${kind} ${conflict.resource_name} → ${conflict.project_name} (${period})`;
+        });
+        const title = result.changed
+          ? '확인 중 다른 일정이 변경되었습니다. 최신 충돌 내역을 다시 확인해 주세요.'
+          : '선택한 직원 또는 차량이 같은 기간에 다른 프로젝트에 배정되어 있습니다.';
+        const question = `${title}\n\n${descriptions.join('\n')}\n\n중복 배정 사실을 확인했으며 계속 저장할까요?`;
+        if (!window.confirm(question)) return;
+
+        confirmedConflicts = result.conflicts;
       }
 
-      const previousVehicleIds = state.assignments.filter(a => a.project_id === savedProject.id).map(a => a.vehicle_id);
-      const vehiclesToAdd = selectedVehicles.filter(id => !previousVehicleIds.includes(id));
-      const vehiclesToRemove = previousVehicleIds.filter(id => !selectedVehicles.includes(id));
-      if (vehiclesToAdd.length) {
-        const { error } = await state.supabase.from('project_vehicles').insert(vehiclesToAdd.map(vehicle_id => ({ project_id: savedProject.id, vehicle_id })));
-        if (error) throw error;
-      }
-      if (vehiclesToRemove.length) {
-        const { error } = await state.supabase.from('project_vehicles').delete().eq('project_id', savedProject.id).in('vehicle_id', vehiclesToRemove);
-        if (error) throw error;
+      if (!saved) {
+        throw new Error('일정 충돌 정보가 계속 변경되어 저장을 중단했습니다. 최신 데이터를 새로고침한 후 다시 시도하세요.');
       }
 
-      const previousEmployeeIds = state.staffAssignments.filter(a => a.project_id === savedProject.id).map(a => a.employee_id);
-      const employeesToAdd = selectedEmployees.filter(id => !previousEmployeeIds.includes(id));
-      const employeesToRemove = previousEmployeeIds.filter(id => !selectedEmployees.includes(id));
-      if (employeesToAdd.length) {
-        const { error } = await state.supabase.from('project_staff').insert(employeesToAdd.map(employee_id => ({ project_id: savedProject.id, employee_id })));
-        if (error) throw error;
-      }
-      if (employeesToRemove.length) {
-        const { error } = await state.supabase.from('project_staff').delete().eq('project_id', savedProject.id).in('employee_id', employeesToRemove);
-        if (error) throw error;
-      }
       closeModal();
       await loadData();
       notify(projectId ? '프로젝트 정보와 인원 편성이 수정되었습니다.' : '프로젝트와 인원 편성이 등록되었습니다.');
@@ -678,17 +720,18 @@
     const data = new FormData(event.currentTarget);
     const payload = {
       employee_name: String(data.get('employee_name') || '').trim(),
-      department: String(data.get('department') || '').trim(),
-      notes: String(data.get('notes') || '').trim()
+      department: String(data.get('department') || '').trim()
     };
+    const privateNotes = String(data.get('notes') || '').trim();
     if (!payload.employee_name) return notify('직원 이름을 입력하세요.', 'error');
     const button = $('#save-employee-button');
     setBusy(button, true);
     try {
-      const query = employeeId
-        ? state.supabase.from('employees').update(payload).eq('id', employeeId)
-        : state.supabase.from('employees').insert({ ...payload, is_active: true });
-      const { error } = await query;
+      const { error } = await state.supabase.rpc('save_employee_bundle', {
+        p_employee_id: employeeId || null,
+        p_employee: payload,
+        p_notes: privateNotes
+      });
       if (error) throw error;
       await loadData();
       openEmployeesModal();
